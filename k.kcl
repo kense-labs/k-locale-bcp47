@@ -1,6 +1,6 @@
 package {
     name = "locale_bcp47"
-    version = "0.2.0"
+    version = "0.2.1"
     license = "MIT"
     edition = "2026"
     description = "K1301 K 语言标签解析 (用户界面 / 国际化与无障碍)"
