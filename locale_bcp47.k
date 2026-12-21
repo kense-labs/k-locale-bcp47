@@ -1,54 +1,75 @@
 namespace locale_bcp47;
 import std;
 struct Tag { bytes: u8[255] = [0; 255], size: i64 = 0, rtl: bool = false, }
-fn bcp47_diagnostic(rc: i64) -> const u8[:] {
+inline fn bcp47_diagnostic(rc: i64) -> const u8[:] {
     let names = ["ok", "invalid subtag", "invalid language", "repeated variant", "invalid extension"];
     if rc < 0 || rc >= names.len { return "unknown"; } return names[rc];
 }
-fn alpha(s: const u8[:]) -> bool {
+inline fn alpha(s: const u8[:]) -> bool {
     for c in s { if c < 97 || c > 122 { return false; } } return true;
 }
-fn digits(s: const u8[:]) -> bool {
+inline fn digits(s: const u8[:]) -> bool {
     for c in s { if c < 48 || c > 57 { return false; } } return true;
 }
-fn parse_tag(raw: const u8[:], out: Tag&) -> i64 {
-    if raw.len < 1 || raw.len > 255 { return 1; }
-    var next = Tag { size: raw.len, .. };
-    for i in raw.len { next.bytes[i] = raw[i]; }
-    to_lower(next.bytes[0..raw.len]);
-    let parts = split(next.bytes[0..raw.len], 45); let n = parts.len;
-    for s in parts {
-        if s.len == 0 || s.len > 8 { return 1; }
-        for c in s { if !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) { return 1; } }
+inline fn parse_tag(raw: const u8[:], out: Tag&) -> i64 {
+    let rlen = raw.len;
+    if rlen < 1 || rlen > 255 { return 1; }
+    var next = Tag { size: rlen, .. };
+    var starts: i64[128] = [0; 128]; var lens: i64[128] = [0; 128];
+    var n:      i64      = 0; var seg_start: i64 = 0;
+    let nb = next.bytes[0..rlen];
+    for idx in rlen {
+        let c = raw[idx];
+        if c == 45 {
+            let slen = idx - seg_start;
+            if slen == 0 || slen > 8 || n >= 128 { return 1; }
+            starts[n] = seg_start; lens[n] = slen; n += 1; seg_start = idx + 1;
+            nb[idx] = 45;
+        } else {
+            let lo: u8 = if c >= 65 && c <= 90 { c + 32 } else { c };
+            if !(lo >= 97 && lo <= 122) && !(lo >= 48 && lo <= 57) { return 1; }
+            nb[idx] = lo;
+        }
     }
-    let lang = parts[0];
+    let last_len = rlen - seg_start;
+    if last_len == 0 || last_len > 8 || n >= 128 { return 1; }
+    starts[n] = seg_start; lens[n] = last_len; n += 1;
+    let lang = nb[starts[0]..starts[0] + lens[0]];
     if lang == "x" { if n < 2 { return 4; } out = next; return 0; }
     if lang.len < 2 || !alpha(lang) { return 2; }
     next.rtl = lang == "ar" || lang == "fa" || lang == "he" || lang == "ur" || lang == "ps" || lang == "yi" || lang == "dv";
-    var i = 1; var pos = lang.len + 1;
-    if lang.len <= 3 { while i < n && i <= 3 && parts[i].len == 3 && alpha(parts[i]) { i += 1; pos += 4; } }
-    if i < n && parts[i].len == 4 && alpha(parts[i]) {
-        let script = parts[i]; next.rtl = script == "arab" || script == "hebr" || script == "thaa" || script == "syrc" || script == "nkoo" || script == "adlm";
-        to_upper(next.bytes[pos..pos + 1]); i += 1; pos += 5;
+    var i = 1;
+    if lang.len <= 3 { while i < n && i <= 3 && lens[i] == 3 && alpha(nb[starts[i]..starts[i] + 3]) { i += 1; } }
+    if i < n && lens[i] == 4 && alpha(nb[starts[i]..starts[i] + 4]) {
+        let s0 = starts[i]; let script = nb[s0..s0 + 4];
+        next.rtl = script == "arab" || script == "hebr" || script == "thaa" || script == "syrc" || script == "nkoo" || script == "adlm";
+        nb[s0] -= 32; i += 1;
     }
-    if i < n && ((parts[i].len == 2 && alpha(parts[i])) || (parts[i].len == 3 && digits(parts[i]))) {
-        to_upper(next.bytes[pos..pos + parts[i].len]); i += 1;
+    if i < n && ((lens[i] == 2 && alpha(nb[starts[i]..starts[i] + 2])) || (lens[i] == 3 && digits(nb[starts[i]..starts[i] + 3]))) {
+        let r0 = starts[i]; let rl = lens[i];
+        for k in rl { let ch = nb[r0 + k]; nb[r0 + k] = if ch >= 97 { ch - 32 } else { ch }; }
+        i += 1;
     }
     let first = i;
-    while i < n && (parts[i].len >= 5 || (parts[i].len == 4 && parts[i][0] <= 57)) {
-        for j in i - first { if parts[first + j] == parts[i] { return 3; } } i += 1;
+    while i < n && (lens[i] >= 5 || (lens[i] == 4 && nb[starts[i]] <= 57)) {
+        let cur = nb[starts[i]..starts[i] + lens[i]];
+        for j in i - first { let f = first + j; if nb[starts[f]..starts[f] + lens[f]] == cur { return 3; } }
+        i += 1;
     }
     var seen: bool[128] = [false; 128];
     while i < n {
-        if parts[i].len != 1 || i + 1 >= n { return 4; }
-        if parts[i] == "x" { break; }
-        let id = parts[i][0]; if seen[id] || parts[i + 1].len < 2 { return 4; } seen[id] = true;
-        i += 1; while i < n && parts[i].len >= 2 { i += 1; }
+        if lens[i] != 1 || i + 1 >= n { return 4; }
+        let id = nb[starts[i]];
+        if id == 120 { break; }
+        if seen[id & 127] || lens[i + 1] < 2 { return 4; }
+        seen[id & 127] = true;
+        i += 1; while i < n && lens[i] >= 2 { i += 1; }
     }
     out = next; return 0;
 }
-fn fallback(tag: const Tag&, out: u8[>..]&) {
+inline fn fallback(tag: const Tag&, out: u8[>..]&) {
     var end = tag.size;
+    if end > 255 { end = 255; }
     while end > 0 {
         let label = tag.bytes[0..end]; out.append(label); if label == "und" { return; }
         out.append(">");
@@ -58,11 +79,11 @@ fn fallback(tag: const Tag&, out: u8[>..]&) {
     }
     out.append("und");
 }
-fn visual_index(tag: const Tag&, logical: i64, count: i64) -> i64 {
+inline fn visual_index(tag: const Tag&, logical: i64, count: i64) -> i64 {
     if logical < 0 || logical >= count { return -1; }
     return if tag.rtl { count - 1 - logical } else { logical };
 }
-fn arrow(tag: const Tag&, logical: i64, count: i64, right: bool) -> i64 {
+inline fn arrow(tag: const Tag&, logical: i64, count: i64, right: bool) -> i64 {
     let at = visual_index(tag, logical, count); if at < 0 { return -1; }
     let next = if right { min(at + 1, count - 1) } else { max(at - 1, 0) };
     return visual_index(tag, next, count);
